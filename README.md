@@ -38,7 +38,7 @@ flutter build apk --debug
 APK berada di `build/app/outputs/flutter-apk/app-debug.apk`.
 
 ## Database
-Database SQLite dibuat otomatis pada perangkat dengan nama `airtrace.db`.
+Database dibuat otomatis pada perangkat dengan nama `db_airtrace.db`.
 
 Tabel:
 - `nodes`: metadata node dan status perangkat.
