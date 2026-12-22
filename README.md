@@ -1,61 +1,49 @@
-# AIRTRACE Mobile (Flutter + SQLite)
+# AIRTRACE Flutter UAS
 
-Prototipe Android untuk UAS Pemrograman Mobile berdasarkan gagasan PKM-GFT AIRTRACE. Semua data sensor dan status perangkat adalah **simulasi/dummy**.
+Prototipe Android AIRTRACE dengan data IoT simulasi dan SQLite lokal. Tidak membutuhkan Laravel, server, atau database online.
 
 ## Fitur
-- Dashboard ringkasan AQI demo dan daftar node.
-- Peta node simulasi Banjarbaru, Banjarmasin, Martapura, dan Liang Anggang (tile peta memerlukan internet).
-- Detail node: PM2.5, PM10, CO, NO2, SO2, O3, suhu, kelembapan, status koneksi, daya, firmware, pemeliharaan.
-- Riwayat PM2.5 berbentuk grafik.
-- Simulasi pembacaan baru otomatis setiap 20 detik dan melalui tombol sync.
-- Notifikasi dalam aplikasi berdasarkan ambang demo.
-- Label validasi data, analisis tren/estimasi sederhana, laporan publik, catatan pemeliharaan, edukasi, dan halaman tentang.
-- SQLite otomatis dibuat dan diisi seed data pada peluncuran pertama.
+
+### Mode Publik
+- Beranda / ringkasan AQI
+- Peta node sensor
+- Riwayat grafik dan label validasi pembacaan
+- Notifikasi peringatan simulasi
+- Analisis dan prediksi sederhana
+- Partisipasi publik (laporan kerusakan/usulan lokasi)
+- Edukasi kualitas udara, termasuk arti label validasi
+- Tentang AIRTRACE
+
+### Mode Pengelola/Teknisi
+- Peta node sensor
+- Riwayat pembacaan
+- Validasi dan mutu data
+- Pencatatan pemeliharaan node
+- Melihat laporan masyarakat dan mengubah statusnya
+
+## Simulasi hak akses
+Buka menu **Lainnya** → aktifkan **Mode Pengelola/Teknisi** → masukkan PIN demo `1234`.
+Untuk kembali ke Mode Publik, nonaktifkan switch tersebut. Ini hanya simulasi alur hak akses di sisi aplikasi, bukan keamanan autentikasi produksi. Tanpa backend, pengguna yang menguasai perangkat dapat memodifikasi aplikasi atau database.
+
+## Label validasi
+- Hijau — **Terkalibrasi (simulasi)**: tingkat kepercayaan tinggi dalam skenario demo; bukan bukti kalibrasi instrumen.
+- Biru — **Lolos pemeriksaan dasar**: lolos pemeriksaan rentang/kelengkapan simulasi, belum dibandingkan dengan instrumen referensi.
+- Kuning — **Belum tervalidasi**: data belum melalui pemeriksaan mutu.
+
+Status validasi disimpan terpisah dari kategori kualitas udara (`quality_status`).
 
 ## Menjalankan
-1. Install Flutter SDK dan Android SDK.
-2. Ekstrak folder project.
-3. Buat scaffold Android standar di folder project (karena arsip berisi source aplikasi, bukan folder Gradle hasil generate):
-
 ```bash
 flutter create . --platforms=android
-```
-
-4. Dari terminal pada folder project jalankan:
-
-```bash
-flutter doctor
 flutter pub get
 flutter run
 ```
 
-Untuk APK debug:
-
+Build APK:
 ```bash
 flutter build apk --debug
 ```
 
-APK berada di `build/app/outputs/flutter-apk/app-debug.apk`.
+Database `airtrace.db` dibuat otomatis pada penyimpanan aplikasi Android. Skema referensi tersedia di `database_schema.sql`. Versi database dinaikkan ke 2 untuk menambahkan kolom `validation_status`; instalasi lama akan dimigrasikan otomatis.
 
-## Database
-Database dibuat otomatis pada perangkat dengan nama `db_airtrace.db`.
-
-Tabel:
-- `nodes`: metadata node dan status perangkat.
-- `readings`: data deret waktu hasil simulasi.
-- `notifications`: peringatan simulasi.
-- `reports`: laporan masyarakat.
-- `maintenance`: catatan pemeliharaan.
-
-Tidak perlu membuat database secara manual atau menginstal MySQL. Untuk mengulang seed awal, hapus data aplikasi dari Android (Settings > Apps > AIRTRACE Mobile > Storage > Clear data) atau uninstall lalu install ulang.
-
-## Catatan teknis dan batasan
-- AQI dihitung dengan pendekatan demo `PM2.5 x 2`, bukan rumus AQI resmi. Jangan gunakan untuk keputusan kesehatan.
-- Estimasi tren adalah kalkulasi sederhana dari enam pembacaan terakhir, bukan model prediksi tervalidasi.
-- Label `Terkalibrasi (simulasi)` hanya label demonstrasi. Kalibrasi nyata perlu pembandingan terhadap instrumen referensi.
-- Notifikasi tampil di dalam aplikasi; belum memakai push notification sistem Android.
-- Peta OpenStreetMap memerlukan koneksi internet. Data sensor/database tetap lokal.
-- Simulasi otomatis berjalan selama aplikasi aktif. Tidak berjalan di background ketika aplikasi ditutup.
-
-## Dependensi
-`sqflite`, `path`, `fl_chart`, `flutter_map`, `latlong2`.
+Seluruh pembacaan, status node, status validasi, prediksi, dan notifikasi adalah data simulasi lokal. Peta dasar OpenStreetMap memerlukan internet.

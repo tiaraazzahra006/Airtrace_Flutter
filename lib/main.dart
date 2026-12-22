@@ -98,12 +98,17 @@ class AirtraceDb {
   Future<Database> get database async {
     if (_db != null) return _db!;
     final dir = await getDatabasesPath();
-    _db = await openDatabase(p.join(dir, 'airtrace.db'), version: 1,
-        onCreate: (db, version) async {
+    _db = await openDatabase(p.join(dir, 'airtrace.db'), version: 2,
+        onUpgrade: (db, oldVersion, newVersion) async {
+      if (oldVersion < 2) {
+        await db.execute(
+            "ALTER TABLE readings ADD COLUMN validation_status TEXT DEFAULT 'Belum tervalidasi'");
+      }
+    }, onCreate: (db, version) async {
       await db.execute(
           '''CREATE TABLE nodes(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, name TEXT, area TEXT, lat REAL, lng REAL, status TEXT, battery REAL, firmware TEXT, last_maintenance TEXT)''');
       await db.execute(
-          '''CREATE TABLE readings(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER, measured_at TEXT, pm25 REAL, pm10 REAL, co REAL, no2 REAL, so2 REAL, o3 REAL, temperature REAL, humidity REAL, aqi INTEGER, quality_status TEXT, anomaly TEXT, source TEXT DEFAULT 'SIMULASI')''');
+          '''CREATE TABLE readings(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER, measured_at TEXT, pm25 REAL, pm10 REAL, co REAL, no2 REAL, so2 REAL, o3 REAL, temperature REAL, humidity REAL, aqi INTEGER, quality_status TEXT, validation_status TEXT DEFAULT 'Belum tervalidasi', anomaly TEXT, source TEXT DEFAULT 'SIMULASI')''');
       await db.execute(
           '''CREATE TABLE notifications(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER, title TEXT, message TEXT, created_at TEXT, is_read INTEGER DEFAULT 0)''');
       await db.execute(
@@ -161,13 +166,14 @@ class AirtraceDb {
       'humidity': n['humidity'],
       'aqi': aqi,
       'quality_status': quality,
+      'validation_status': 'Belum tervalidasi',
       'anomaly': anomaly,
       'source': 'SIMULASI'
     };
   }
 
   Future<List<Map<String, Object?>>> nodes() async => (await database).rawQuery(
-      'SELECT n.*, (SELECT aqi FROM readings r WHERE r.node_id=n.id ORDER BY r.id DESC LIMIT 1) aqi, (SELECT pm25 FROM readings r WHERE r.node_id=n.id ORDER BY r.id DESC LIMIT 1) pm25 FROM nodes n ORDER BY name');
+      'SELECT n.*, (SELECT aqi FROM readings r WHERE r.node_id=n.id ORDER BY r.id DESC LIMIT 1) aqi, (SELECT pm25 FROM readings r WHERE r.node_id=n.id ORDER BY r.id DESC LIMIT 1) pm25, (SELECT validation_status FROM readings r WHERE r.node_id=n.id ORDER BY r.id DESC LIMIT 1) validation_status FROM nodes n ORDER BY name');
   Future<List<Map<String, Object?>>> readings(int nodeId,
           {int limit = 24}) async =>
       (await database).query('readings',
@@ -195,7 +201,7 @@ class AirtraceDb {
   Future<void> markRead(int id) async => (await database)
       .update('notifications', {'is_read': 1}, where: 'id=?', whereArgs: [id]);
   Future<void> validateReading(int id, String status) async =>
-      (await database).update('readings', {'quality_status': status},
+      (await database).update('readings', {'validation_status': status},
           where: 'id=?', whereArgs: [id]);
   Future<void> addMaintenance(int nodeId, String note) async {
     final d = await database;
@@ -230,7 +236,7 @@ class AirtraceDb {
         'temp': prev['temperature'],
         'humidity': prev['humidity']
       });
-      await d.insert('readings', map);
+      final id = await d.insert('readings', map);
       if ((map['aqi'] as int) > 100) {
         await d.insert('notifications', {
           'node_id': n['id'],
@@ -270,6 +276,28 @@ String aqiLabel(int aqi) => aqi <= 50
             ? 'Tidak Sehat untuk Kelompok Sensitif'
             : 'Tidak Sehat';
 
+Color validationColor(String? status) => status == 'Terkalibrasi (simulasi)'
+    ? Colors.green
+    : status == 'Lolos pemeriksaan dasar'
+        ? Colors.blue
+        : Colors.amber.shade800;
+Widget validationBadge(String? status) {
+  final value = status ?? 'Belum tervalidasi';
+  return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+          color: validationColor(value).withOpacity(.12),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: validationColor(value).withOpacity(.45))),
+      child: Text(value,
+          style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: validationColor(value))));
+}
+
+enum AppRole { public, technician }
+
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
   @override
@@ -279,13 +307,10 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int index = 0;
   Timer? timer;
-  final titles = [
-    'Beranda',
-    'Peta Pemantauan',
-    'Riwayat',
-    'Notifikasi',
-    'Lainnya'
-  ];
+  AppRole role = AppRole.public;
+  List<String> get titles => role == AppRole.public
+      ? ['Beranda', 'Peta Pemantauan', 'Riwayat', 'Notifikasi', 'Lainnya']
+      : ['Peta Pemantauan', 'Riwayat', 'Lainnya'];
   @override
   void initState() {
     super.initState();
@@ -302,31 +327,79 @@ class _HomeShellState extends State<HomeShell> {
     super.dispose();
   }
 
+  void changeRole(AppRole r) {
+    setState(() {
+      role = r;
+      index = 0;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      DashboardPage(onOpenMap: () => setState(() => index = 1)),
-      const MapPage(),
-      const HistoryPage(),
-      const NotificationsPage(),
-      const MorePage()
-    ];
+    final isPublic = role == AppRole.public;
+    final pages = isPublic
+        ? <Widget>[
+            DashboardPage(onOpenMap: () => setState(() => index = 1)),
+            const MapPage(),
+            const HistoryPage(),
+            const NotificationsPage(),
+            MorePage(role: role, onRoleChanged: changeRole)
+          ]
+        : <Widget>[
+            const MapPage(),
+            const HistoryPage(),
+            MorePage(role: role, onRoleChanged: changeRole)
+          ];
+    final destinations = isPublic
+        ? const [
+            NavigationDestination(
+                icon: Icon(Icons.dashboard_outlined),
+                selectedIcon: Icon(Icons.dashboard),
+                label: 'Beranda'),
+            NavigationDestination(
+                icon: Icon(Icons.map_outlined),
+                selectedIcon: Icon(Icons.map),
+                label: 'Peta'),
+            NavigationDestination(
+                icon: Icon(Icons.show_chart), label: 'Riwayat'),
+            NavigationDestination(
+                icon: Icon(Icons.notifications_outlined), label: 'Notifikasi'),
+            NavigationDestination(
+                icon: Icon(Icons.more_horiz), label: 'Lainnya')
+          ]
+        : const [
+            NavigationDestination(
+                icon: Icon(Icons.map_outlined),
+                selectedIcon: Icon(Icons.map),
+                label: 'Peta'),
+            NavigationDestination(
+                icon: Icon(Icons.show_chart), label: 'Riwayat'),
+            NavigationDestination(
+                icon: Icon(Icons.more_horiz), label: 'Lainnya')
+          ];
     return Scaffold(
         appBar: AppBar(
             title: Text(titles[index],
                 style: const TextStyle(fontWeight: FontWeight.bold)),
             actions: [
+              Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Center(
+                      child: Chip(
+                          label:
+                              Text(isPublic ? 'MODE PUBLIK' : 'MODE TEKNISI'),
+                          avatar: Icon(
+                              isPublic ? Icons.public : Icons.engineering,
+                              size: 17)))),
               IconButton(
                   tooltip: 'Simulasikan pembacaan baru',
                   onPressed: () async {
                     await AirtraceDb.instance.simulate();
-                    if (!context.mounted) return;
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Data simulasi baru disimpan.'),
-                      ),
-                    );
+                    if (mounted) {
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('Data simulasi baru disimpan.')));
+                    }
                   },
                   icon: const Icon(Icons.sync))
             ]),
@@ -334,23 +407,7 @@ class _HomeShellState extends State<HomeShell> {
         bottomNavigationBar: NavigationBar(
             selectedIndex: index,
             onDestinationSelected: (v) => setState(() => index = v),
-            destinations: const [
-              NavigationDestination(
-                  icon: Icon(Icons.dashboard_outlined),
-                  selectedIcon: Icon(Icons.dashboard),
-                  label: 'Beranda'),
-              NavigationDestination(
-                  icon: Icon(Icons.map_outlined),
-                  selectedIcon: Icon(Icons.map),
-                  label: 'Peta'),
-              NavigationDestination(
-                  icon: Icon(Icons.show_chart), label: 'Riwayat'),
-              NavigationDestination(
-                  icon: Icon(Icons.notifications_outlined),
-                  label: 'Notifikasi'),
-              NavigationDestination(
-                  icon: Icon(Icons.more_horiz), label: 'Lainnya')
-            ]));
+            destinations: destinations));
   }
 }
 
@@ -485,11 +542,15 @@ class NodeTile extends StatelessWidget {
         child: ListTile(
             onTap: onTap,
             leading: CircleAvatar(
-                backgroundColor: aqiColor(a).withValues(alpha: .12),
+                backgroundColor: aqiColor(a).withOpacity(.12),
                 child: Icon(Icons.sensors, color: aqiColor(a))),
             title: Text(node['name'].toString(),
                 style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text('${node['code']} • ${node['area']}'),
+            subtitle:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${node['code']} • ${node['area']}'),
+              validationBadge(node['validation_status']?.toString())
+            ]),
             trailing: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -620,7 +681,9 @@ class _NodeDetailPageState extends State<NodeDetailPage> {
                                       Text(aqiLabel(a),
                                           style: const TextStyle(
                                               fontWeight: FontWeight.bold)),
-                                      const Text('AQI simulasi')
+                                      const Text('AQI simulasi'),
+                                      validationBadge(
+                                          r!['validation_status']?.toString())
                                     ])
                               ])
                             ]))),
@@ -658,7 +721,7 @@ class _NodeDetailPageState extends State<NodeDetailPage> {
                           trailing: Text(n['last_maintenance'].toString())),
                       ListTile(
                           leading: const Icon(Icons.verified_outlined),
-                          title: const Text('Mutu data'),
+                          title: const Text('Kategori kualitas udara'),
                           trailing: Text(r!['quality_status'].toString())),
                       ListTile(
                           leading: const Icon(Icons.schedule),
@@ -707,9 +770,8 @@ class _HistoryPageState extends State<HistoryPage> {
   Future<void> load() async {
     nodes = await AirtraceDb.instance.nodes();
     selected ??= nodes.isNotEmpty ? nodes.first['id'] as int : null;
-    if (selected != null) {
+    if (selected != null)
       rows = await AirtraceDb.instance.readings(selected!, limit: 48);
-    }
     if (mounted) setState(() {});
   }
 
@@ -722,7 +784,7 @@ class _HistoryPageState extends State<HistoryPage> {
         const Text('Data simulasi yang tersimpan di SQLite.'),
         const SizedBox(height: 14),
         DropdownButtonFormField<int>(
-            initialValue: selected,
+            value: selected,
             decoration: const InputDecoration(
                 labelText: 'Pilih node', border: OutlineInputBorder()),
             items: nodes
@@ -731,9 +793,8 @@ class _HistoryPageState extends State<HistoryPage> {
                 .toList(),
             onChanged: (v) async {
               selected = v;
-              if (v != null) {
+              if (v != null)
                 rows = await AirtraceDb.instance.readings(v, limit: 48);
-              }
               setState(() {});
             }),
         const SizedBox(height: 16),
@@ -751,6 +812,19 @@ class _HistoryPageState extends State<HistoryPage> {
                           child: ReadingChart(readings: rows.reversed.toList()))
                     ]))),
         const SizedBox(height: 12),
+        const SectionTitle('Status validasi pembacaan'),
+        ...rows.take(10).map((r) => Card(
+            color: Colors.white,
+            child: ListTile(
+                dense: true,
+                title: Text(
+                    'PM2.5 ${(r['pm25'] as num).toStringAsFixed(1)} µg/m³'),
+                subtitle: Text(fmtTime(r['measured_at'])),
+                trailing:
+                    validationBadge(r['validation_status']?.toString())))),
+        const InfoBanner(
+            text:
+                'Label validasi menunjukkan tahapan pemeriksaan data pada prototipe. Label terkalibrasi pada aplikasi ini adalah simulasi, bukan bukti kalibrasi instrumen.'),
         const Text(
             'Catatan: data historis dibatasi maksimal 168 catatan per node untuk menjaga ukuran database demo.')
       ]);
@@ -839,42 +913,231 @@ class _NotificationsPageState extends State<NotificationsPage> {
 }
 
 class MorePage extends StatelessWidget {
-  const MorePage({super.key});
+  final AppRole role;
+  final ValueChanged<AppRole> onRoleChanged;
+
+  const MorePage({
+    super.key,
+    required this.role,
+    required this.onRoleChanged,
+  });
+
   @override
-  Widget build(BuildContext context) =>
-      ListView(padding: const EdgeInsets.all(16), children: [
-        const Text('Layanan AIRTRACE',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+  Widget build(BuildContext context) {
+    final pub = role == AppRole.public;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(
+          pub ? 'Layanan Informasi Publik' : 'Pemeliharaan & Validasi',
+          style: const TextStyle(
+            fontSize: 19,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          pub
+              ? 'Informasi kualitas udara untuk masyarakat.'
+              : 'Fitur operasional demo untuk pengelola dan teknisi.',
+        ),
         const SizedBox(height: 12),
-        _item(context, Icons.fact_check, 'Validasi & mutu data',
-            'Periksa label mutu dan anomali', const ValidationPage()),
-        _item(context, Icons.insights, 'Analisis & prediksi',
-            'Ringkasan tren dan estimasi sederhana', const PredictionPage()),
-        _item(context, Icons.report_problem_outlined, 'Partisipasi publik',
-            'Kirim laporan kerusakan atau usulan lokasi', const ReportPage()),
-        _item(context, Icons.admin_panel_settings, 'Pemeliharaan node',
-            'Catat aktivitas pemeliharaan simulasi', const MaintenancePage()),
-        _item(context, Icons.menu_book, 'Edukasi kualitas udara',
-            'Penjelasan parameter dan keterbatasan', const EducationPage()),
-        _item(context, Icons.info_outline, 'Tentang AIRTRACE',
-            'Informasi prototipe dan sumber data', const AboutPage())
-      ]);
-  Widget _item(
-          BuildContext c, IconData i, String t, String s, Widget page) =>
-      Card(
+        if (pub) ...[
+          _item(context, Icons.insights, 'Analisis & prediksi',
+              'Ringkasan tren dan estimasi sederhana', const PredictionPage()),
+          _item(context, Icons.report_problem_outlined, 'Partisipasi publik',
+              'Kirim laporan kerusakan atau usulan lokasi', const ReportPage()),
+          _item(context, Icons.menu_book, 'Edukasi kualitas udara',
+              'Parameter dan arti label validasi', const EducationPage()),
+          _item(context, Icons.info_outline, 'Tentang AIRTRACE',
+              'Informasi prototipe dan sumber data', const AboutPage()),
+        ] else ...[
+          _item(context, Icons.fact_check, 'Validasi & mutu data',
+              'Periksa dan ubah label mutu pembacaan', const ValidationPage()),
+          _item(context, Icons.build_circle_outlined, 'Pemeliharaan node',
+              'Catat aktivitas pemeliharaan simulasi', const MaintenancePage()),
+          _item(
+              context,
+              Icons.inbox_outlined,
+              'Laporan masyarakat',
+              'Tinjau laporan dan usulan yang masuk',
+              const PublicReportsPage()),
+        ],
+        const Divider(height: 28),
+        const Text(
+          'Simulasi hak akses',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        Card(
           color: Colors.white,
-          elevation: 0,
-          child: ListTile(
-              leading: Icon(i, color: const Color(0xFF087E8B)),
-              title: Text(t),
-              subtitle: Text(s),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  Navigator.push(c, MaterialPageRoute(builder: (_) => page))));
+          child: SwitchListTile(
+            value: !pub,
+            title: Text(pub ? 'Mode Publik' : 'Mode Pengelola/Teknisi'),
+            subtitle: Text(
+              pub
+                  ? 'Menu operasional disembunyikan.'
+                  : 'Menu validasi dan pemeliharaan tersedia.',
+            ),
+            secondary: Icon(pub ? Icons.public : Icons.engineering),
+            onChanged: (v) {
+              if (v && pub) {
+                _askPin(context);
+              } else if (!v) {
+                onRoleChanged(AppRole.public);
+              }
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _askPin(BuildContext context) {
+    final c = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Masuk Mode Pengelola/Teknisi'),
+        content: TextField(
+          controller: c,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'PIN demo',
+            hintText: '1234',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (c.text == '1234') {
+                Navigator.pop(d);
+                onRoleChanged(AppRole.technician);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('PIN demo salah.')),
+                );
+              }
+            },
+            child: const Text('Masuk'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _item(
+    BuildContext c,
+    IconData i,
+    String t,
+    String s,
+    Widget page,
+  ) =>
+      Card(
+        color: Colors.white,
+        elevation: 0,
+        child: ListTile(
+          leading: Icon(i, color: const Color(0xFF087E8B)),
+          title: Text(t),
+          subtitle: Text(s),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+            c,
+            MaterialPageRoute(builder: (_) => page),
+          ),
+        ),
+      );
+}
+
+class PublicReportsPage extends StatefulWidget {
+  const PublicReportsPage({super.key});
+
+  @override
+  State<PublicReportsPage> createState() => _PublicReportsPageState();
+}
+
+class _PublicReportsPageState extends State<PublicReportsPage> {
+  List<Map<String, Object?>> rows = [];
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    rows = await AirtraceDb.instance.reports();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> update(int id, String status) async {
+    final db = await AirtraceDb.instance.database;
+    await db.update(
+      'reports',
+      {'status': status},
+      where: 'id=?',
+      whereArgs: [id],
+    );
+    await load();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Laporan masyarakat')),
+        body: rows.isEmpty
+            ? const Center(child: Text('Belum ada laporan masyarakat.'))
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  const InfoBanner(
+                    text:
+                        'Halaman ini hanya tersedia pada Mode Pengelola/Teknisi. Perubahan status tersimpan lokal pada database demo.',
+                  ),
+                  ...rows.map(
+                    (r) => Card(
+                      color: Colors.white,
+                      child: ListTile(
+                        isThreeLine: true,
+                        title: Text(r['report_type'].toString()),
+                        subtitle: Text(
+                          '${r['location']} - ${r['description']}\n${fmtTime(r['created_at'])}',
+                        ),
+                        trailing: PopupMenuButton<String>(
+                          initialValue: r['status'].toString(),
+                          onSelected: (v) => update(r['id'] as int, v),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'Menunggu',
+                              child: Text('Menunggu'),
+                            ),
+                            PopupMenuItem(
+                              value: 'Diproses',
+                              child: Text('Diproses'),
+                            ),
+                            PopupMenuItem(
+                              value: 'Selesai',
+                              child: Text('Selesai'),
+                            ),
+                          ],
+                          child: Chip(
+                            label: Text(r['status'].toString()),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      );
 }
 
 class ValidationPage extends StatefulWidget {
   const ValidationPage({super.key});
+
   @override
   State<ValidationPage> createState() => _ValidationPageState();
 }
@@ -928,7 +1191,7 @@ class _ValidationPageState extends State<ValidationPage> {
                 if (v != null) {
                   rows = await AirtraceDb.instance.readings(v, limit: 12);
                 }
-                if (mounted) setState(() {});
+                setState(() {});
               },
             ),
             ...rows.map(
@@ -939,7 +1202,7 @@ class _ValidationPageState extends State<ValidationPage> {
                     'PM2.5 ${(r['pm25'] as num).toStringAsFixed(1)} µg/m³',
                   ),
                   subtitle: Text(
-                    '${fmtTime(r['measured_at'])}\nStatus: ${r['quality_status']}',
+                    '${fmtTime(r['measured_at'])}\nStatus: ${r['validation_status']}',
                   ),
                   isThreeLine: true,
                   trailing: PopupMenuButton<String>(
@@ -948,7 +1211,7 @@ class _ValidationPageState extends State<ValidationPage> {
                         r['id'] as int,
                         v,
                       );
-                      await load();
+                      load();
                     },
                     itemBuilder: (_) => const [
                       PopupMenuItem(
@@ -986,8 +1249,8 @@ class _PredictionPageState extends State<PredictionPage> {
   @override
   void initState() {
     super.initState();
-    AirtraceDb.instance.nodes().then((value) {
-      if (mounted) setState(() => nodes = value);
+    AirtraceDb.instance.nodes().then((v) {
+      if (mounted) setState(() => nodes = v);
     });
   }
 
@@ -1004,26 +1267,23 @@ class _PredictionPageState extends State<PredictionPage> {
             ...nodes.map(
               (n) => FutureBuilder<List<Map<String, Object?>>>(
                 future: AirtraceDb.instance.readings(n['id'] as int, limit: 6),
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) {
-                    return const LinearProgressIndicator();
-                  }
-                  final values = snapshot.data!
+                builder: (c, s) {
+                  if (!s.hasData) return const LinearProgressIndicator();
+                  final vals = s.data!
                       .map((e) => (e['pm25'] as num).toDouble())
                       .toList();
-                  final average = values.isEmpty
+                  final avg = vals.isEmpty
                       ? 0.0
-                      : values.reduce((a, b) => a + b) / values.length;
-                  final last = values.isEmpty ? 0.0 : values.first;
-                  final estimate =
-                      (last + (last - average) * 0.2).clamp(0, 500);
+                      : vals.reduce((a, b) => a + b) / vals.length;
+                  final last = vals.isEmpty ? 0.0 : vals.first;
+                  final estimate = (last + (last - avg) * 0.2).clamp(0, 500);
                   return Card(
                     color: Colors.white,
                     child: ListTile(
                       leading: const Icon(Icons.trending_up),
                       title: Text(n['name'].toString()),
                       subtitle: Text(
-                        'Rata-rata 6 pembacaan: ${average.toStringAsFixed(1)} µg/m³\n'
+                        'Rata-rata 6 pembacaan: ${avg.toStringAsFixed(1)} µg/m³\n'
                         'Estimasi demo berikutnya: ${estimate.toStringAsFixed(1)} µg/m³',
                       ),
                       isThreeLine: true,
@@ -1101,7 +1361,7 @@ class _ReportPageState extends State<ReportPage> {
                         child: Text('Masukan data'),
                       ),
                     ],
-                    onChanged: (value) => setState(() => type = value!),
+                    onChanged: (v) => setState(() => type = v!),
                   ),
                   const SizedBox(height: 10),
                   TextFormField(
@@ -1110,7 +1370,7 @@ class _ReportPageState extends State<ReportPage> {
                       labelText: 'Lokasi',
                       border: OutlineInputBorder(),
                     ),
-                    validator: (value) => value == null || value.trim().isEmpty
+                    validator: (v) => v == null || v.trim().isEmpty
                         ? 'Lokasi wajib diisi'
                         : null,
                   ),
@@ -1122,7 +1382,7 @@ class _ReportPageState extends State<ReportPage> {
                       labelText: 'Deskripsi',
                       border: OutlineInputBorder(),
                     ),
-                    validator: (value) => value == null || value.trim().isEmpty
+                    validator: (v) => v == null || v.trim().isEmpty
                         ? 'Deskripsi wajib diisi'
                         : null,
                   ),
@@ -1160,7 +1420,7 @@ class _ReportPageState extends State<ReportPage> {
                 child: ListTile(
                   title: Text(r['report_type'].toString()),
                   subtitle: Text(
-                    '${r['location']} • ${r['description']}\n${fmtTime(r['created_at'])}',
+                    '${r['location']} - ${r['description']}\n${fmtTime(r['created_at'])}',
                   ),
                   isThreeLine: true,
                   trailing: Text(r['status'].toString()),
@@ -1226,7 +1486,7 @@ class _MaintenancePageState extends State<MaintenancePage> {
                     ),
                   )
                   .toList(),
-              onChanged: (value) => setState(() => id = value),
+              onChanged: (v) => setState(() => id = v),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -1316,7 +1576,7 @@ class EducationPage extends StatelessWidget {
             ),
             _Edu(
               'Keterbatasan data',
-              'Sensor berbiaya rendah dipengaruhi suhu, kelembapan, interferensi, lokasi pemasangan, dan drift. Hasil perlu divalidasi terhadap instrumen pembanding.',
+              'Sensor berbiaya rendah dipengaruhi suhu, kelembapan, interferensi, lokasi pemasangan, dan drift.',
             ),
           ],
         ),
@@ -1324,32 +1584,21 @@ class EducationPage extends StatelessWidget {
 }
 
 class _Edu extends StatelessWidget {
-  final String title;
-  final String body;
-
+  final String title, body;
   const _Edu(this.title, this.body);
-
   @override
   Widget build(BuildContext context) => Card(
-        color: Colors.white,
-        child: Padding(
+      color: Colors.white,
+      child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(body),
-            ],
-          ),
-        ),
-      );
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title,
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 5),
+            Text(body)
+          ])));
 }
 
 class AboutPage extends StatelessWidget {

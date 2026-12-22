@@ -26,6 +26,7 @@ CREATE TABLE readings (
   humidity REAL,
   aqi INTEGER,
   quality_status TEXT,
+  validation_status TEXT DEFAULT 'Belum tervalidasi',
   anomaly TEXT,
   source TEXT DEFAULT 'SIMULASI'
 );
